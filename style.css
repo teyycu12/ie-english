@@ -189,3 +189,8 @@ select.search.half { flex: 1; width: auto; }
 code { background: var(--bg); padding: 1px 5px; border-radius: 5px; font-size: 13px; }
 .badt { color: var(--bad); }
 .wrongq { background: color-mix(in srgb, var(--bad) 5%, transparent); }
+.wrow { cursor: pointer; }
+.wdetail:not(:empty) { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.dot.easy { background: var(--pri); }
+.optzh { display: block; width: 100%; font-size: 13px; color: var(--muted); margin-top: 2px; }
+.opts button { flex-wrap: wrap; }

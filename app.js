@@ -103,7 +103,8 @@ function rate(word, r) {
   if (r === 0) { c.ease = Math.max(1.3, c.ease - 0.2); c.ivl = 0; c.reps = 0; c.lapses++; }
   else if (r === 1) { c.ease = Math.max(1.3, c.ease - 0.15); c.ivl = Math.max(1, c.ivl * 1.2); c.reps++; }
   else if (r === 2) { c.ivl = c.reps === 0 ? 1 : c.reps === 1 ? 3 : c.ivl * c.ease; c.reps++; }
-  else { c.ease += 0.15; c.ivl = Math.max(4, (c.ivl || 1) * c.ease * 1.3); c.reps++; }
+  else { c.ease += 0.15; c.ivl = 3650; c.reps++; c.easy = 1; } // 太簡單：不再排入複習（可在單字列表取消）
+  if (r !== 3) delete c.easy;
   c.due = r === 0 ? Date.now() + 60000 : Date.now() + c.ivl * DAY;
   c.u = Date.now();
   S.cards[word] = c;
@@ -125,7 +126,7 @@ function stats() {
     const c = S.cards[w.w];
     if (!c) continue;
     learned++;
-    if (c.due <= now) due++;
+    if (c.due <= now && !c.easy) due++;
     if (c.ivl >= 21) mastered++;
   }
   const newLeft = Math.max(0, S.settings.newPerDay - newIntroducedToday());
@@ -135,7 +136,7 @@ function buildQueue(tag) {
   const now = Date.now();
   let ws = allWords();
   ws = ws.filter(w => inDeck(w, tag));
-  const due = ws.filter(w => S.cards[w.w] && S.cards[w.w].due <= now).sort((a, b) => S.cards[a.w].due - S.cards[b.w].due);
+  const due = ws.filter(w => S.cards[w.w] && !S.cards[w.w].easy && S.cards[w.w].due <= now).sort((a, b) => S.cards[a.w].due - S.cards[b.w].due);
   const newLeft = Math.max(0, S.settings.newPerDay - newIntroducedToday());
   const unseen = ws.filter(w => !S.cards[w.w]);
   let fresh = unseen.slice(0, newLeft);
@@ -384,10 +385,23 @@ function Vocab(el, mode, deck = "ALL") {
     const list = ws.filter(w => inDeck(w, deck) && (!q || w.w.toLowerCase().includes(q) || w.zh.includes(q)));
     $("#wl").innerHTML = list.slice(0, 150).map(w => {
       const c = S.cards[w.w];
-      const lv = !c ? "new" : c.ivl >= 21 ? "good" : c.lapses > 1 ? "bad" : "mid";
-      return `<li><i class="dot ${lv}"></i><div><b>${esc(w.w)}</b> <small>${esc(w.pos)}</small><div class="muted">${esc(w.zh)}</div></div><button class="icon" onclick="speak(${esc(JSON.stringify(w.w))})">🔊</button></li>`;
+      const lv = !c ? "new" : c.easy ? "easy" : c.ivl >= 21 ? "good" : c.lapses > 1 ? "bad" : "mid";
+      return `<li class="wrow" data-w="${esc(w.w)}"><i class="dot ${lv}"></i><div><b>${esc(w.w)}</b> <small>${esc(w.pos)}</small>${c?.easy ? `<span class="pill">太簡單</span>` : ""}<div class="muted">${esc(w.zh)}</div><div class="wdetail"></div></div><button class="icon" onclick="event.stopPropagation();speak(${esc(JSON.stringify(w.w))})">🔊</button></li>`;
     }).join("") + (list.length > 150 ? `<p class="muted center small">還有 ${list.length - 150} 個，請用搜尋</p>` : "")
       || `<p class="muted center">${deck === "L7000" ? "高中 7000 字庫準備中" : "沒有符合的單字"}</p>`;
+  };
+  // 點一下單字展開例句；太簡單的字可以重新加入複習
+  $("#wl").onclick = e => {
+    const li = e.target.closest(".wrow"); if (!li) return;
+    const w = ws.find(x => x.w === li.dataset.w); if (!w) return;
+    const d = li.querySelector(".wdetail");
+    if (e.target.closest(".unease")) {
+      const c = S.cards[w.w]; delete c.easy; c.ivl = 1; c.due = Date.now(); c.u = Date.now(); save();
+      toast(`「${w.w}」已重新加入複習`); draw(); return;
+    }
+    if (d.innerHTML) { d.innerHTML = ""; return; }
+    d.innerHTML = exHTML(w) + (S.cards[w.w]?.easy ? `<button class="ghost unease">↩︎ 重新加入複習</button>` : "");
+    if (d.querySelector("#aiex")) fillExample(w).then(() => { if (d.innerHTML) d.innerHTML = exHTML(w); });
   };
   $("#q").oninput = draw; draw();
 }
@@ -406,7 +420,7 @@ function swipeHelp() {
   d.innerHTML = `<div class="sheet">
     <h3>四種分級怎麼用</h3>
     <div class="dirs">
-      <div><b class="c3">↑ 上滑｜太簡單</b><span>一看就會、以後很少需要看 → 間隔拉很長</span></div>
+      <div><b class="c3">↑ 上滑｜太簡單</b><span>一看就會 → 之後<b>不再出現</b>（按錯可以到單字列表點那個字「重新加入複習」）</span></div>
       <div><b class="c0">← 左滑｜不會</b><span>想不起來 → 1 分鐘後同一輪再出現一次</span></div>
       <div><b class="c2">→ 右滑｜會</b><span>想得起來 → 照記憶曲線拉長（1 天 → 3 天 → 約一週…）</span></div>
       <div><b class="c1">↓ 下滑｜模糊</b><span>有印象但不確定、想了很久 → 隔天再出，間隔只稍微拉長</span></div>
@@ -429,7 +443,7 @@ function Flash(el, deck = "ALL") {
     const w = queue[0], nx = queue[1];
     const isNew = !S.cards[w.w];
     el.innerHTML = `
-      <div class="topbar"><a href="#vocab-list-${deck}" class="back">‹</a><div class="prog"><i style="width:${total ? done / (total + done) * 100 : 0}%"></i></div><span class="muted">${queue.length}</span><button class="icon help" id="help">?</button></div>
+      <div class="topbar"><a href="#vocab-list-${deck}" class="back">‹</a><div class="prog"><i style="width:${done / (done + queue.length) * 100}%"></i></div><span class="muted">剩 ${queue.length}</span><button class="icon help" id="help">?</button></div>
       <div class="stage">
         ${nx ? `<div class="flash next"><div class="face front">${cardFront(nx, !S.cards[nx.w])}</div></div>` : ""}
         <div class="flash ${enter ? "enter" : ""}" id="fc">
@@ -521,11 +535,18 @@ function flyOut(fc, dir, cb) {
   setTimeout(cb, 300);
 }
 // 沒有例句的字（高中 7000）：用 Gemini 產生學術例句並存起來
+// 取得例句＋中譯（優先用字庫的；缺中譯時用 AI 補好的那一組，避免例句和翻譯對不上）
+function exPair(w) {
+  if (w.ex && w.exZh) return [w.ex, w.exZh];
+  const c = S.exCache?.[w.w];
+  if (c?.ex && c?.exZh) return [c.ex, c.exZh];
+  return w.ex ? [w.ex, ""] : null;
+}
 function exHTML(w) {
-  const ex = w.ex || S.exCache?.[w.w]?.ex;
-  if (ex) return `<div class="ex">${esc(ex)}</div><div class="muted">${esc(w.exZh || S.exCache[w.w]?.exZh || "")}</div>`;
-  return S.settings.geminiKey ? `<p class="muted small" id="aiex">✨ AI 正在產生例句…</p>`
-    : `<p class="muted small">例句：到「匯入」頁設定 Gemini Key 後可自動產生</p>`;
+  const p = exPair(w);
+  const need = !p || !p[1];
+  return (p ? `<div class="ex">${esc(p[0])}</div>${p[1] ? `<div class="muted">${esc(p[1])}</div>` : ""}` : "")
+    + (need ? (S.settings.geminiKey ? `<p class="muted small" id="aiex">✨ AI 正在補${p ? "例句翻譯" : "例句"}…</p>` : `<p class="muted small">缺${p ? "例句翻譯" : "例句"}：到「歷屆 → 上傳分析」設定 Gemini Key 後會自動補上</p>`) : "");
 }
 async function fillExample(w) {
   try {
@@ -536,14 +557,30 @@ async function fillExample(w) {
 }
 function ivlLabel(w, r) {
   const c = S.cards[w.w] || { ease: 2.5, ivl: 0, reps: 0 };
-  let d = r === 1 ? Math.max(1, c.ivl * 1.2) : r === 2 ? (c.reps === 0 ? 1 : c.reps === 1 ? 3 : c.ivl * c.ease) : Math.max(4, (c.ivl || 1) * (c.ease + 0.15) * 1.3);
+  if (r === 3) return "不再出現";
+  let d = r === 1 ? Math.max(1, c.ivl * 1.2) : (c.reps === 0 ? 1 : c.reps === 1 ? 3 : c.ivl * c.ease);
   d = Math.round(d);
   return d >= 30 ? `${Math.round(d / 30)} 個月` : `${d} 天`;
 }
 
+// 把例句裡的目標字挖空；處理變形（deny→denied、remove→removing、subsidy→subsidies）
+// 挖不乾淨（例如不規則變化 undertake→undertook）就回傳 null，改出「看英文選中文」
+function blankOut(w) {
+  if (w.cloze) return w.cloze.replace(/\[[^\]]+\]/g, "_____");
+  const ex = exPair(w)?.[0]; if (!ex) return null;
+  const rx = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = w.w.toLowerCase().split(/\s+/);
+  const stemsOf = t => [...new Set([t, t.replace(/e$/, ""), t.replace(/y$/, "i"), t.replace(/ie$/, "y")].filter(x => x.length >= 3 || x === t))];
+  const pat = parts.length === 1
+    ? `\\b(?:${stemsOf(parts[0]).map(rx).join("|")})[a-z]*`
+    : parts.map(t => `(?:${stemsOf(t).map(rx).join("|")})[a-z]*`).join("\\s+");
+  const out = ex.replace(new RegExp(pat, "gi"), "_____");
+  if (out === ex || out.toLowerCase().includes(parts[0].slice(0, Math.max(4, parts[0].length - 2)))) return null;
+  return out;
+}
 function VocabQuiz(el, deck = "ALL") {
   const all = allWords().filter(w => inDeck(w, deck));
-  const seen = all.filter(w => S.cards[w.w] && !S.cards[w.w].known);
+  const seen = all.filter(w => S.cards[w.w] && !S.cards[w.w].known && !S.cards[w.w].easy);
   const ws = seen.length >= 10 ? seen : all;
   let n = 0, correct = 0;
   const N = 10;
@@ -555,10 +592,11 @@ function VocabQuiz(el, deck = "ALL") {
       return;
     }
     const w = pool[n];
-    const mode = w.ex && Math.random() < 0.5 ? "cloze" : "en2zh";
+    const blanked = blankOut(w);
+    const mode = blanked && Math.random() < 0.5 ? "cloze" : "en2zh";
     const opts = shuffle([w, ...shuffle(all.filter(x => x.w !== w.w && x.zh !== w.zh)).slice(0, 3)]);
     const q = mode === "en2zh" ? `<div class="word">${esc(w.w)}</div><div class="pos">${esc(w.pos)}</div>`
-      : `<div class="cloze">${esc(w.ex.replace(new RegExp(w.w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\w*", "i"), "_____"))}</div>`;
+      : `<div class="cloze">${esc(blanked)}</div><div class="muted small">（${esc(w.pos)}）</div>`;
     el.innerHTML = `
       <div class="topbar"><a href="#vocab" class="back">‹</a><div class="prog"><i style="width:${n / N * 100}%"></i></div><span class="muted">${n + 1}/${N}</span></div>
       <div class="qbox">${q}</div>
@@ -569,12 +607,16 @@ function VocabQuiz(el, deck = "ALL") {
       el.querySelector(".opts").classList.add("locked");
       const pick = opts[+b.dataset.i];
       const ok = pick.w === w.w;
-      [...el.querySelectorAll(".opts button")].forEach((x, i) => { if (opts[i].w === w.w) x.classList.add("ok"); });
+      [...el.querySelectorAll(".opts button")].forEach((x, i) => {
+        if (opts[i].w === w.w) x.classList.add("ok");
+        // 解答後每個選項都顯示另一半（英文題 → 補中文；中文題 → 補英文）
+        x.insertAdjacentHTML("beforeend", `<small class="optzh">${esc(mode === "en2zh" ? `${opts[i].w} ${opts[i].pos}` : `${opts[i].pos} ${opts[i].zh}`)}</small>`);
+      });
       if (!ok) { b.classList.add("bad"); addMistake({ kind: "單字", q: `${w.w} = ${w.zh}`, ex: w.ex }); }
       else correct++;
       if (!S.cards[w.w]) S.cards[w.w] = { ease: 2.5, ivl: 0, reps: 0, lapses: 0, due: 0, first: today() };
       rate(w.w, ok ? 2 : 0);
-      $("#fb").innerHTML = `<div class="explain ${ok ? "good" : "badc"}"><b>${ok ? "答對" : "答錯"}</b> ${esc(w.w)}：${esc(w.zh)}${w.ex ? `<div class="ex">${esc(w.ex)}</div>` : ""}</div><button class="cta" id="nx">下一題</button>`;
+      $("#fb").innerHTML = `<div class="explain ${ok ? "good" : "badc"}"><b>${ok ? "答對" : "答錯"}</b> ${esc(w.w)}：${esc(w.zh)}${exPair(w) ? `<div class="ex">${esc(exPair(w)[0])}</div><div class="muted small">${esc(exPair(w)[1])}</div>` : ""}</div><button class="cta" id="nx">下一題</button>`;
       $("#nx").onclick = () => { n++; next(); };
     };
   };
