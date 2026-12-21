@@ -11,7 +11,7 @@ const KEY = "iee:v1";
 const DAY = 86400000;
 const NEW_PER_DAY = 40;
 const defaults = () => ({
-  cards: {}, custom: [], customQs: [], mistakes: [], past: [], flags: {}, del: { past: {}, mist: {} },
+  cards: {}, custom: [], customQs: [], mistakes: [], past: [], flags: {}, del: { past: {}, mist: {} }, qcards: {}, jobs: [],
   streak: { last: "", n: 0 }, log: {},
   settings: { geminiKey: "", model: "gemini-3.8-flash", newPerDay: NEW_PER_DAY },
 });
@@ -25,6 +25,7 @@ if (S.settings.model === "gemini-2.5-flash") S.settings.model = "gemini-3.8-flas
 if (!S.settings.v2) { if (S.settings.newPerDay === 20) S.settings.newPerDay = NEW_PER_DAY; S.settings.v2 = 1; }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} schedulePush(); }
 S.del ||= { past: {}, mist: {} };
+S.qcards ||= {}; S.jobs ||= [];
 if (navigator.storage?.persist) navigator.storage.persist();
 
 const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD
@@ -170,7 +171,7 @@ async function ghFetch(path, opt = {}) {
   return j;
 }
 // 只同步學習資料，不同步 Key 等設定
-const payload = st => ({ v: 1, cards: st.cards, custom: st.custom, customQs: st.customQs, mistakes: st.mistakes, past: st.past, flags: st.flags, del: st.del, log: st.log, streak: st.streak, exCache: st.exCache || {} });
+const payload = st => ({ v: 1, cards: st.cards, custom: st.custom, customQs: st.customQs, mistakes: st.mistakes, past: st.past, flags: st.flags, del: st.del, log: st.log, streak: st.streak, exCache: st.exCache || {}, qcards: st.qcards || {} });
 function merge(a, b) {
   const out = { ...a };
   out.cards = { ...b.cards };
@@ -185,6 +186,10 @@ function merge(a, b) {
   for (const m of [...(b.mistakes || []), ...(a.mistakes || [])]) { const o = mm.get(m.q); if (!o || m.t > o.t) mm.set(m.q, m); }
   out.mistakes = [...mm.values()].filter(m => !(del.mist[m.q] >= m.t)).sort((x, y) => y.t - x.t).slice(0, 300);
   out.flags = { ...b.flags, ...a.flags };
+  out.qcards = { ...b.qcards };
+  for (const [k, c] of Object.entries(a.qcards || {})) { const o = out.qcards[k]; if (!o || (c.u || 0) >= (o.u || 0)) out.qcards[k] = c; }
+  const det = new Map([...(b.past || []), ...(a.past || [])].filter(p => p.detail).map(p => [p.id, p.detail]));
+  out.past = out.past.map(p => p.detail || !det.has(p.id) ? p : { ...p, detail: det.get(p.id) });
   out.exCache = { ...b.exCache, ...a.exCache };
   out.log = { ...b.log }; for (const [d, n] of Object.entries(a.log || {})) out.log[d] = Math.max(n, out.log[d] || 0);
   const sa = a.streak || {}, sb = b.streak || {};
@@ -238,6 +243,118 @@ function updSyncBadge() {
 }
 document.addEventListener("visibilitychange", () => { if (!gh().token) return; document.visibilityState === "visible" ? syncNow() : (clearTimeout(pushTimer), syncNow()); });
 
+/* ================= 錯題複習：題目也用間隔重複 ================= */
+// 歷屆錯題、文法/閱讀答錯的題目、AI 延伸題，全部進同一個複習排程
+function wrongPool() {
+  const out = [], seen = new Set();
+  const push = x => { if (seen.has(x.q)) return; seen.add(x.q); out.push(x); };
+  for (const p of S.past) push({ id: "p:" + p.id, pid: p.id, kind: "歷屆", src: p.src, no: p.no, q: p.q, opts: p.opts || [], a: p.a, mine: p.mine, mineText: p.mineText, ansText: p.ansText, ex: p.ex, point: p.point, detail: p.detail });
+  for (const m of S.mistakes) if (m.opts?.length) push({ id: "m:" + m.q, kind: m.kind || "錯題", q: m.q, opts: m.opts, a: m.a, ex: m.ex });
+  for (const c of S.customQs) push({ id: "c:" + c.q, kind: "延伸", q: c.q, opts: c.opts, a: c.a, ex: c.ex });
+  return out;
+}
+const qDue = x => { const c = S.qcards[x.id]; return !c || c.due <= Date.now(); };
+const dueWrong = () => wrongPool().filter(qDue);
+function qrate(id, ok) {
+  const c = S.qcards[id] ||= { ease: 2.3, ivl: 0, reps: 0, lapses: 0, due: 0 };
+  if (ok) { c.ivl = c.reps === 0 ? 1 : c.reps === 1 ? 3 : Math.round(c.ivl * c.ease); c.reps++; c.ease = Math.min(3, c.ease + 0.05); c.due = Date.now() + c.ivl * DAY; }
+  else { c.reps = 0; c.ivl = 0; c.lapses++; c.ease = Math.max(1.3, c.ease - 0.2); c.due = Date.now() + 10 * 60000; }
+  c.u = Date.now(); touchStreak(); save();
+}
+const qNextLabel = id => { const c = S.qcards[id]; if (!c) return "新"; const d = Math.round((c.due - Date.now()) / DAY); return d <= 0 ? "今天" : d >= 30 ? `${Math.round(d / 30)} 個月後` : `${d} 天後`; };
+
+/* ================= AI 工作排隊：忙碌或失敗時，稍後自動重試 ================= */
+const JOB_NAME = { explain: "錯題詳解", example: "補例句", deep: "錯題單字卡" };
+let jobRunning = false;
+function enqueue(type, data, key) {
+  key ||= type + ":" + JSON.stringify(data).slice(0, 300);
+  if (S.jobs.some(j => j.key === key)) return;
+  S.jobs.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), key, type, data, tries: 0, next: 0, err: "", t: Date.now() });
+  save(); updJobBadge(); setTimeout(runJobs, 300);
+}
+const jobPending = (type, test) => S.jobs.some(j => j.type === type && test(j.data));
+async function runJobs() {
+  if (jobRunning || !S.settings.geminiKey || navigator.onLine === false || !S.jobs.length) return;
+  jobRunning = true; updJobBadge();
+  try {
+    for (;;) {
+      const j = S.jobs.find(j => !j.dead && j.next <= Date.now());
+      if (!j) break;
+      try {
+        const msg = await JOBS[j.type](j.data);
+        S.jobs = S.jobs.filter(x => x.id !== j.id); save();
+        if (msg) toast(msg);
+        if (["home", "past", ""].includes(location.hash.replace(/^#\/?/, "").split(/[\/-]/)[0])) render();
+      } catch (e) {
+        j.tries++; j.err = e.message;
+        j.next = Date.now() + Math.min(60, 2 ** j.tries) * 60000;   // 2、4、8…分鐘，最多每小時一次
+        if (j.tries >= 10) j.dead = 1;
+        save(); break;                                              // 失敗就先停，避免一直打 API
+      }
+    }
+  } finally { jobRunning = false; updJobBadge(); }
+}
+function updJobBadge() {
+  const b = document.querySelector("#jobbox"); if (!b) return;
+  if (!S.jobs.length) { b.innerHTML = ""; return; }
+  const t = ms => { const m = Math.max(0, Math.round((ms - Date.now()) / 60000)); return m <= 0 ? "即將重試" : `${m} 分鐘後重試`; };
+  b.innerHTML = `<section class="card-box"><h3>⏳ AI 排隊中 <small>${S.jobs.length} 項${jobRunning ? " · 處理中…" : ""}</small></h3>
+    <p class="muted small">AI 忙碌或連線失敗時，工作會先排隊，之後自動重試（打開 App 時、每分鐘、網路恢復時）。</p>
+    <ul class="mlist">${S.jobs.map(j => `<li><span class="pill ${j.dead ? "badc" : ""}">${JOB_NAME[j.type] || j.type}</span>${esc(jobDesc(j))}
+      <div class="muted small">${j.dead ? "已重試多次仍失敗" : j.tries ? `第 ${j.tries} 次失敗，${t(j.next)}` : "等待中"}${j.err ? "：" + esc(j.err.slice(0, 80)) : ""}</div></li>`).join("")}</ul>
+    <div class="row"><button class="ghost" id="jobretry">立即重試</button><button class="ghost" id="jobclear">清除失敗的工作</button></div></section>`;
+  b.querySelector("#jobretry").onclick = () => { S.jobs.forEach(j => { j.next = 0; delete j.dead; if (j.tries >= 10) j.tries = 0; }); save(); runJobs(); };
+  b.querySelector("#jobclear").onclick = () => { S.jobs = S.jobs.filter(j => !j.dead); save(); updJobBadge(); };
+}
+const jobDesc = j => j.type === "explain" ? `${j.data.ids.length} 題` : j.type === "example" ? j.data.words.slice(0, 4).join("、") + (j.data.words.length > 4 ? "…" : "") : j.type === "deep" ? `${j.data.src} · ${j.data.slim.length} 題錯題` : "";
+setInterval(runJobs, 60000);
+addEventListener("online", runJobs);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") runJobs(); });
+
+const PROMPT_EXPLAIN = `你是台灣研究所入學考試（工業工程/工業管理所）的英文家教。以下是學生答錯的題目（JSON，含 id）。
+請為「每一題」寫一段中文詳解，包含：
+1. 正確答案與理由（文法規則、單字意思或上下文線索）
+2. 學生選的答案（或其他選項）錯在哪裡；選擇題請逐一說明每個錯誤選項的意思
+3. 題目句子的中文翻譯
+4. 這題考的知識點，以及一個容易混淆、值得一起記的延伸點
+用條列、精簡清楚。只輸出 JSON：{"items":[{"id":"","detail":"詳解內容（可用 \\n 換行）"}]}`;
+const PROMPT_EXAMPLES = `為下列每個英文單字或片語各寫一句研究所入學考試程度的學術例句（情境偏工業工程、管理、科技或經濟，15–25 字），附中文翻譯。只輸出 JSON：{"items":[{"w":"原單字","ex":"英文例句","exZh":"中文翻譯"}]}`;
+const JOBS = {
+  async explain({ ids }) {
+    const items = S.past.filter(p => ids.includes(p.id) && !p.detail);
+    if (!items.length) return "";
+    const slim = items.map(({ id, q, opts, mine, a, mineText, ansText, point }) => ({ id, q, opts, mine, a, mineText, ansText, point }));
+    const r = await gemini([{ text: PROMPT_EXPLAIN + "\n\n題目：\n" + JSON.stringify(slim) }]);
+    let n = 0;
+    for (const x of r.items || []) { const p = S.past.find(p => p.id === x.id); if (p && x.detail) { p.detail = String(x.detail); p.u = Date.now(); n++; } }
+    if (!n) throw new Error("AI 沒有回傳詳解");
+    save(); return `已補上 ${n} 題錯題詳解`;
+  },
+  async example({ words }) {
+    const ws = words.map(w => findWord(w) || { w, pos: "", zh: "" }).filter(w => !exPair(w)?.[1]);
+    if (!ws.length) return "";
+    const r = await gemini([{ text: PROMPT_EXAMPLES + "\n\n" + ws.map(w => `${w.w}（${w.pos} ${w.zh}）`).join("\n") }]);
+    let n = 0; S.exCache ||= {};
+    for (const x of r.items || []) if (x.w && x.ex && x.exZh) { S.exCache[x.w] = { ex: x.ex, exZh: x.exZh }; n++; }
+    if (!n) throw new Error("AI 沒有回傳例句");
+    save(); return words.length > 1 ? `已補上 ${n} 個單字的例句` : "";
+  },
+  async deep({ src, slim }) {
+    const res = await gemini([{ text: PROMPT_DEEP + "\n\n錯題：\n" + JSON.stringify(slim) }]);
+    const c = applyDeep(res, src);
+    return `已完成 ${src} 錯題單字卡：排入複習 ${c.rev}、新增 ${c.add}、延伸題 ${c.q}`;
+  },
+};
+// 缺例句的字排隊補上（每批 15 個）
+function queueExamples(words) {
+  const queued = new Set(S.jobs.filter(j => j.type === "example").flatMap(j => j.data.words));
+  const need = [...new Set(words)].filter(w => !queued.has(w) && !exPair(findWord(w) || { w })?.[1]);
+  for (let i = 0; i < need.length; i += 15) enqueue("example", { words: need.slice(i, i + 15) }, "ex:" + need.slice(i, i + 15).join("|"));
+}
+function queueExplain(ids) {
+  for (let i = 0; i < ids.length; i += 6) enqueue("explain", { ids: ids.slice(i, i + 6) }, "explain:" + ids.slice(i, i + 6).join("|"));
+}
+
 /* ================= 發音 ================= */
 function speak(text) {
   if (!("speechSynthesis" in window)) return;
@@ -249,7 +366,7 @@ function speak(text) {
 window.speak = speak;
 
 /* ================= 路由 ================= */
-const routes = { home: Home, vocab: Vocab, grammar: Grammar, read: Read, import: Import, phrase: Phrase, past: Past, add: AddWord };
+const routes = { home: Home, vocab: Vocab, grammar: Grammar, read: Read, import: Import, phrase: Phrase, past: Past, add: AddWord, review: Review };
 function render() {
   const [name, ...args] = (location.hash.replace(/^#\/?/, "") || "home").split(/[\/-]/);
   const view = routes[name] || Home;
@@ -296,11 +413,12 @@ function Home(el) {
       <a class="tile" href="#add"><span>➕</span><b>手動新增</b><small>單字 / 片語</small></a>
     </section>
     <section class="card-box">
-      <h3>錯題本 <small>${S.mistakes.length} 題</small></h3>
-      ${S.mistakes.length ? `<button class="ghost" onclick="location.hash='#grammar-mistakes'">重刷錯題</button>
-        <ul class="mlist">${S.mistakes.slice(0, 5).map(m => `<li><span class="pill">${esc(m.kind)}</span>${esc(m.q)}</li>`).join("")}</ul>`
-        : `<p class="muted">答錯的題目會自動收進這裡。</p>`}
+      <h3>🔁 錯題複習 <small>到期 ${dueWrong().length} 題 · 共 ${wrongPool().length} 題</small></h3>
+      ${wrongPool().length ? `<p class="muted small">歷屆錯題、文法和閱讀答錯的題目、AI 延伸題，都會像單字卡一樣定期回來考你：答錯 10 分鐘後再出，答對就隔 1 天、3 天、一週…</p>
+        <button class="cta" onclick="location.hash='#review'" ${dueWrong().length ? "" : "disabled"}>${dueWrong().length ? `開始錯題複習 · ${dueWrong().length} 題` : "今天的錯題都複習完了 ✓"}</button>`
+        : `<p class="muted">答錯的題目、上傳的歷屆錯題會自動排進這裡。</p>`}
     </section>
+    <div id="jobbox"></div>
     <section class="card-box">
       <h3>☁️ 手機 / 平板同步 <small id="syncstat"></small></h3>
       ${gh().token ? `<p class="muted small">已連線 GitHub。打開 App、離開 App、刷完卡幾秒後都會自動同步。</p>
@@ -317,7 +435,7 @@ function Home(el) {
       <p class="muted">進度存在這台裝置上（有開同步的話雲端也有一份）。建議偶爾匯出一次備份。</p>
       <div class="row"><button class="ghost" id="exp">匯出備份</button><label class="ghost file">匯入備份<input type="file" id="imp" accept=".json" hidden></label></div>
     </section>`;
-  updSyncBadge();
+  updSyncBadge(); updJobBadge();
   if ($("#syncon")) $("#syncon").onclick = async () => {
     const t = $("#ghtoken").value.trim();
     if (!/^(ghp_|github_pat_|gho_)/.test(t)) return toast("Token 格式不對，應該是 ghp_ 開頭");
@@ -546,14 +664,12 @@ function exHTML(w) {
   const p = exPair(w);
   const need = !p || !p[1];
   return (p ? `<div class="ex">${esc(p[0])}</div>${p[1] ? `<div class="muted">${esc(p[1])}</div>` : ""}` : "")
-    + (need ? (S.settings.geminiKey ? `<p class="muted small" id="aiex">✨ AI 正在補${p ? "例句翻譯" : "例句"}…</p>` : `<p class="muted small">缺${p ? "例句翻譯" : "例句"}：到「歷屆 → 上傳分析」設定 Gemini Key 後會自動補上</p>`) : "");
+    + (need ? (S.settings.geminiKey ? `<p class="muted small" id="aiex">${jobPending("example", d => d.words.includes(w.w)) ? "⏳ 例句已排隊，AI 有空會自動補上" : `✨ AI 正在補${p ? "例句翻譯" : "例句"}…`}</p>` : `<p class="muted small">缺${p ? "例句翻譯" : "例句"}：到「歷屆 → 上傳分析」設定 Gemini Key 後會自動補上</p>`) : "");
 }
+// 缺例句：排進 AI 佇列（忙碌時會自動重試），並馬上試著跑一次
 async function fillExample(w) {
-  try {
-    const r = await gemini([{ text: `為英文單字「${w.w}」(${w.pos} ${w.zh}) 寫一句研究所入學考試程度的學術例句，情境偏工業工程、管理、科技或經濟，15–25 字。只輸出 JSON：{"ex":"英文例句","exZh":"中文翻譯"}` }]);
-    S.exCache = S.exCache || {};
-    S.exCache[w.w] = { ex: r.ex, exZh: r.exZh }; save();
-  } catch (e) { toast(/fetch/i.test(e.message) ? "無法連線 Gemini" : e.message); }
+  enqueue("example", { words: [w.w] }, "ex:" + w.w);
+  await runJobs();
 }
 function ivlLabel(w, r) {
   const c = S.cards[w.w] || { ease: 2.5, ivl: 0, reps: 0 };
@@ -627,11 +743,7 @@ function VocabQuiz(el, deck = "ALL") {
 function Grammar(el, id) {
   const topics = [...GRAMMAR];
   if (S.customQs.length) topics.push({ id: "mine", title: "我的錯題延伸", tip: "從你上傳的考卷，由 AI 挑出的錯誤與延伸考點。", qs: S.customQs });
-  if (id === "mistakes") {
-    const qs = S.mistakes.filter(m => m.opts);
-    if (!qs.length) { el.innerHTML = `<h2 class="title">錯題本</h2><p class="muted">目前沒有可重刷的選擇題錯題。</p><a class="ghost block" href="#grammar">去刷文法</a>`; return; }
-    return Quiz(el, { title: "錯題重刷", qs: qs.map(m => ({ q: m.q, opts: m.opts, a: m.a, ex: m.ex })) }, "#home");
-  }
+  if (id === "mistakes") { location.hash = "#review"; return; }
   const t = topics.find(x => x.id === id);
   if (t) {
     el.innerHTML = `<div class="topbar"><a href="#grammar" class="back">‹</a><b>${esc(t.title)}</b><span></span></div>
@@ -641,9 +753,9 @@ function Grammar(el, id) {
     return;
   }
   el.innerHTML = `<h2 class="title">文法刷題</h2>
-    <p class="muted">每個考點先看重點，再刷題。答錯自動收進錯題本。</p>
+    <p class="muted">每個考點先看重點，再刷題。答錯的題目會自動排進「錯題複習」。</p>
     <ul class="tlist">${topics.map(t => `<li><a href="#grammar-${t.id}"><b>${esc(t.title)}</b><small>${t.qs.length} 題</small><span>›</span></a></li>`).join("")}</ul>
-    ${S.mistakes.some(m => m.opts) ? `<button class="ghost block" onclick="location.hash='#grammar-mistakes'">重刷錯題本</button>` : ""}`;
+    ${wrongPool().length ? `<button class="ghost block" onclick="location.hash='#review'">錯題複習（到期 ${dueWrong().length} 題）</button>` : ""}`;
 }
 
 function Quiz(el, t, back, kind = "文法", onAnswer) {
@@ -667,8 +779,8 @@ function Quiz(el, t, back, kind = "文法", onAnswer) {
       const i = +b.dataset.i, ok = i === q.a;
       if (onAnswer) onAnswer(q, ok);
       el.querySelectorAll(".opts button")[q.a].classList.add("ok");
-      if (!ok) { b.classList.add("bad"); addMistake({ kind, q: q.q, opts: q.opts, a: q.a, ex: q.ex }); }
-      else { correct++; if (S.mistakes.some(m => m.q === q.q)) { S.del.mist[q.q] = Date.now(); S.mistakes = S.mistakes.filter(m => m.q !== q.q); } }
+      if (!ok) { b.classList.add("bad"); if (!t.noMistake) { addMistake({ kind, q: q.q, opts: q.opts, a: q.a, ex: q.ex }); qrate("m:" + q.q, false); } }
+      else { correct++; if (!t.noMistake && S.mistakes.some(m => m.q === q.q)) qrate("m:" + q.q, true); }
       save();
       $("#fb").innerHTML = `<div class="explain ${ok ? "good" : "badc"}"><b>${ok ? "答對" : "答錯"}</b> ${esc(q.ex)}</div><button class="cta" id="nx">下一題</button>`;
       $("#nx").onclick = () => { n++; next(); };
@@ -935,16 +1047,46 @@ function showExtract(out, res, src) {
     }
     S.past = [...add, ...S.past];
     save();
+    queueExplain(add.map(p => p.id));   // 每題錯題的 AI 詳解排隊產生
     out.innerHTML = `<div class="explain good"><b>錯題專區 +${nw} 題</b></div><div class="loading"><i></i>第 2 步：AI 針對 ${picked.length} 題錯題產生單字卡和延伸題…</div>`;
     try {
       const slim = picked.map(({ no, q, opts, mine, a, mineText, ansText, point }) => ({ no, q, opts, mine, a, mineText, ansText, point }));
       showDeep(out, await gemini([{ text: PROMPT_DEEP + "\n\n錯題：\n" + JSON.stringify(slim) }]), src, nw);
     } catch (e) {
-      out.innerHTML = `<div class="explain good"><b>錯題專區 +${nw} 題</b>（已存好）</div><div class="explain badc"><b>單字卡產生失敗</b> ${esc(e.message)}</div><a class="cta block" href="#past">看錯題專區</a>`;
+      // AI 忙碌：排隊，之後自動完成並直接存進題庫
+      enqueue("deep", { src, slim: picked.map(({ no, q, opts, mine, a, mineText, ansText, point }) => ({ no, q, opts, mine, a, mineText, ansText, point })) });
+      out.innerHTML = `<div class="explain good"><b>錯題專區 +${nw} 題</b>（已存好，也已排進錯題複習）</div>
+        <div class="explain"><b>⏳ AI 目前忙碌，單字卡和延伸題已排隊</b><br><span class="small">之後會自動重試，完成後直接存進題庫（字庫已有的字排入複習、沒有的新增）。進度可以在首頁「AI 排隊中」看到。</span><div class="muted small">${esc(e.message)}</div></div>
+        <div class="row"><a class="cta half" href="#past">看錯題專區</a><a class="cta half alt" href="#review">開始錯題複習</a></div>`;
     }
   };
 }
 
+// 套用 AI 產生的單字/片語/延伸題（排隊完成時直接全部存入）
+function applyDeep(res, src, pickV, pickQ) {
+  const ok4 = x => Array.isArray(x.opts) && x.opts.length === 4 && x.a >= 0 && x.a < 4;
+  const items = [
+    ...(res.vocab || []).filter(x => x.w && x.zh).map(x => ({ ...x, kind: "v" })),
+    ...(res.phrases || []).filter(x => x.w && x.zh).map(x => ({ ...x, kind: "p" })),
+  ];
+  const qs = (res.questions || []).filter(x => x.q && ok4(x));
+  const c = { rev: 0, add: 0, q: 0 }, needEx = [];
+  items.forEach((x, i) => {
+    if (pickV && !pickV.has(i)) return;
+    const hit = findWord(x.w);
+    if (hit) { reviewNow(hit.w, src); c.rev++; if (!exPair(hit)?.[1]) needEx.push(hit.w); return; }
+    const card = { w: x.w.trim(), pos: x.kind === "p" ? "phr." : (x.pos || ""), zh: x.zh, ex: x.ex || "", exZh: x.exZh || "", tag: x.kind === "p" ? "PH" : "MINE", sub: 0, src: "upload" };
+    S.custom.push(card); reviewNow(card.w, src); c.add++;
+    if (!card.ex || !card.exZh) needEx.push(card.w);
+  });
+  qs.forEach((x, i) => {
+    if (pickQ && !pickQ.has(i)) return;
+    if (!S.customQs.some(y => y.q === x.q)) { S.customQs.push({ q: x.q, opts: x.opts, a: x.a, ex: x.ex || "" }); c.q++; }
+  });
+  save();
+  queueExamples(needEx);
+  return c;
+}
 // 第 2 步結果：單字（字庫已有 → 排入複習；沒有才新增）、片語、延伸題
 function showDeep(out, res, src, nw) {
   const ok4 = x => Array.isArray(x.opts) && x.opts.length === 4 && x.a >= 0 && x.a < 4;
@@ -964,20 +1106,11 @@ function showDeep(out, res, src, nw) {
     <ul class="pick">${q.map((x, i) => `<li><label><input type="checkbox" checked data-q="${i}"><div>${esc(x.q)}<div class="muted small">${esc(x.reason || "")}</div></div></label></li>`).join("")}</ul>
     <button class="cta" id="addall">存進題庫</button>`;
   $("#addall").onclick = () => {
-    let nNew = 0, nRev = 0, nq = 0;
-    out.querySelectorAll("input[data-i]:checked").forEach(c => {
-      const x = items[+c.dataset.i];
-      if (x.hit) { reviewNow(x.hit.w, src); nRev++; return; }
-      const card = { w: x.w.trim(), pos: x.kind === "p" ? "phr." : (x.pos || ""), zh: x.zh, ex: x.ex || "", exZh: x.exZh || "", tag: x.kind === "p" ? "PH" : "MINE", sub: 0, src: "upload" };
-      S.custom.push(card); reviewNow(card.w, src); nNew++;
-    });
-    out.querySelectorAll("input[data-q]:checked").forEach(c => {
-      const x = q[+c.dataset.q];
-      if (!S.customQs.some(y => y.q === x.q)) { S.customQs.push({ q: x.q, opts: x.opts, a: x.a, ex: x.ex || "" }); nq++; }
-    });
-    save();
-    out.innerHTML = `<div class="explain good"><b>完成</b> 錯題專區 +${nw}、字庫已有排入複習 ${nRev} 個、新增 ${nNew} 個、延伸題 +${nq}</div>
-      <div class="row"><a class="cta half" href="#past">看錯題專區</a><a class="cta half alt" href="#vocab-cards">馬上複習</a></div>`;
+    const pickV = new Set([...out.querySelectorAll("input[data-i]:checked")].map(c => +c.dataset.i));
+    const pickQ = new Set([...out.querySelectorAll("input[data-q]:checked")].map(c => +c.dataset.q));
+    const c = applyDeep(res, src, pickV, pickQ);
+    out.innerHTML = `<div class="explain good"><b>完成</b> 錯題專區 +${nw}、字庫已有排入複習 ${c.rev} 個、新增 ${c.add} 個、延伸題 +${c.q}<br><span class="small">錯題和延伸題都已排進「錯題複習」；每題詳解和缺的例句會由 AI 排隊補上。</span></div>
+      <div class="row"><a class="cta half" href="#review">開始錯題複習</a><a class="cta half alt" href="#vocab-cards">複習單字</a></div>`;
   };
 }
 
@@ -986,23 +1119,86 @@ function Past(el, filter = "ALL", mode) {
   const srcs = [...new Set(S.past.map(p => p.src))];
   const list = S.past.filter(p => filter === "ALL" || p.src === filter);
   const quizable = list.filter(p => p.opts?.length === 4 && p.a >= 0);
-  if (mode === "quiz") return Quiz(el, { qs: quizable.map(p => ({ q: p.q, opts: p.opts, a: p.a, ex: `${p.point ? "【" + p.point + "】" : ""}${p.ex}` })) }, `#past-${filter}`, "歷屆");
+  if (mode === "quiz") return Quiz(el, { noMistake: 1, qs: quizable.map(p => ({ q: p.q, opts: p.opts, a: p.a, pid: p.id, ex: `${p.point ? "【" + p.point + "】" : ""}${p.detail || p.ex}` })) }, `#past-${filter}`, "歷屆", (q, ok) => qrate("p:" + q.pid, ok));
   el.innerHTML = `<h2 class="title">歷屆錯題</h2>
     <div class="seg"><a href="#past" class="on">錯題專區</a><a href="#import">上傳分析</a></div>
     ${S.past.length ? `
       <div class="chips" id="srcs"><button class="chip ${filter === "ALL" ? "on" : ""}" data-s="ALL">全部 ${S.past.length}</button>${srcs.map(x => `<button class="chip ${filter === x ? "on" : ""}" data-s="${esc(x)}">${esc(x)}</button>`).join("")}</div>
-      ${quizable.length ? `<button class="cta" id="redo">重做 ${quizable.length} 題選擇題</button>` : ""}
+      <button class="cta" onclick="location.hash='#review'">🔁 錯題複習（到期 ${dueWrong().length} 題）</button>
+      ${quizable.length ? `<button class="ghost block" id="redo">全部重做 ${quizable.length} 題選擇題</button>` : ""}
       <ul class="plist">${list.map(p => `<li class="pastq">
         <div class="row between"><span class="pill badc">${esc(p.src)}${p.no ? " 第 " + esc(p.no) + " 題" : ""}</span>${p.point ? `<span class="pill">${esc(p.point)}</span>` : ""}</div>
         <div class="cloze">${esc(p.q)}</div>
         ${p.opts?.length ? `<ol class="olist" type="A">${p.opts.map((o, i) => `<li class="${i === p.a ? "okc" : i === p.mine ? "badt" : ""}">${esc(o)}${i === p.a ? " ✓" : i === p.mine ? " ✗ 你的答案" : ""}</li>`).join("")}</ol>` : ""}
         ${!p.opts?.length && (p.mineText || p.ansText) ? `<div class="small">你：<span class="badt">${esc(p.mineText || "—")}</span><br>參考答案：<b class="c2">${esc(p.ansText || "—")}</b></div>` : ""}
-        ${p.ex ? `<div class="explain">${esc(p.ex)}</div>` : ""}
+        ${detailHTML({ ...p, pid: p.id })}
+        <div class="muted small">下次複習：${qNextLabel("p:" + p.id)}</div>
         <button class="icon small del" data-id="${esc(p.id)}">刪除</button></li>`).join("")}</ul>`
       : `<div class="card-box center"><p class="muted">還沒有歷屆錯題。</p><a class="cta block" href="#import">上傳第一份考卷</a></div>`}`;
   if ($("#srcs")) $("#srcs").onclick = e => { const b = e.target.closest(".chip"); if (b) location.hash = `#past-${encodeURIComponent(b.dataset.s)}`; };
   if ($("#redo")) $("#redo").onclick = () => Past(el, filter, "quiz");
+  bindDetailButtons(el);
   el.querySelectorAll(".del").forEach(b => b.onclick = () => { S.del.past[b.dataset.id] = Date.now(); S.past = S.past.filter(p => p.id !== b.dataset.id); save(); Past(el, filter); });
+}
+
+// 詳解：有 AI 詳解就顯示，沒有就顯示原解析，並提供「產生詳解」（會排隊）
+function detailHTML(x) {
+  const base = x.ex ? `<div class="explain"><b>解析</b> ${esc(x.ex)}</div>` : "";
+  if (x.detail) return `<div class="explain detail"><b>📘 詳解</b>${esc(x.detail)}</div>`;
+  if (!x.pid) return base;
+  const queued = jobPending("explain", d => d.ids.includes(x.pid));
+  return base + (queued ? `<p class="muted small">⏳ AI 詳解已排隊，有空會自動補上</p>`
+    : S.settings.geminiKey ? `<button class="ghost mkdetail" data-pid="${esc(x.pid)}">✨ 產生 AI 詳解</button>` : "");
+}
+function bindDetailButtons(root, after) {
+  root.querySelectorAll(".mkdetail").forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    queueExplain([b.dataset.pid]);
+    b.outerHTML = `<p class="muted small">⏳ AI 詳解已排隊，有空會自動補上</p>`;
+    if (after) after();
+  });
+}
+function Review(el) {
+  let queue = shuffle(dueWrong());
+  let done = 0, right = 0;
+  const show = () => {
+    if (!queue.length) {
+      el.innerHTML = `<div class="done"><div class="big">${done ? "🎯" : "✅"}</div><h2>${done ? `${right} / ${done}` : "沒有到期的錯題"}</h2>
+        <p class="muted">${done ? "答錯的題目 10 分鐘後會再出現；答對的會隔幾天再考你。" : "今天的錯題都複習完了，明天再來。"}</p>
+        <a class="cta block" href="#home">回首頁</a><a class="ghost block" href="#past">看錯題專區</a></div>`;
+      touchStreak(); save(); return;
+    }
+    const x = queue[0], mc = x.opts?.length >= 2 && x.a >= 0;
+    el.innerHTML = `<div class="topbar"><a href="#home" class="back">‹</a><div class="prog"><i style="width:${done / (done + queue.length) * 100}%"></i></div><span class="muted">剩 ${queue.length}</span></div>
+      <div class="row between"><span class="pill badc">${esc(x.kind)}${x.src ? " · " + esc(x.src) : ""}${x.no ? " 第 " + esc(x.no) + " 題" : ""}</span>${x.point ? `<span class="pill">${esc(x.point)}</span>` : ""}</div>
+      <div class="qbox"><div class="cloze">${esc(x.q)}</div></div>
+      ${mc ? `<div class="opts">${x.opts.map((o, i) => `<button data-i="${i}"><span class="lt">${"ABCDE"[i]}</span>${esc(o)}</button>`).join("")}</div>`
+        : `<button class="cta" id="reveal">想好了，看答案</button>`}
+      <div id="fb"></div>`;
+    const feedback = ok => {
+      $("#fb").innerHTML = (ok === null ? "" : `<div class="explain ${ok ? "good" : "badc"}"><b>${ok ? "答對" : "答錯"}</b>${ok ? "下次會隔久一點再考" : "10 分鐘後再考一次"}</div>`)
+        + detailHTML(x)
+        + (ok === null ? `<div class="rates show self"><button class="r0" data-ok="0">不會<small>10 分鐘後</small></button><button class="r2" data-ok="1">會<small>隔幾天</small></button></div>` : `<button class="cta" id="nx">下一題</button>`);
+      bindDetailButtons($("#fb"));
+    };
+    const next = ok => { qrate(x.id, ok); queue.shift(); done++; if (ok) right++; show(); };
+    if (mc) el.querySelector(".opts").onclick = e => {
+      const b = e.target.closest("button"); if (!b || el.querySelector(".opts.locked")) return;
+      el.querySelector(".opts").classList.add("locked");
+      const ok = +b.dataset.i === x.a;
+      el.querySelectorAll(".opts button")[x.a]?.classList.add("ok");
+      if (!ok) b.classList.add("bad");
+      feedback(ok);
+      $("#nx").onclick = () => next(ok);
+    };
+    else $("#reveal").onclick = () => {
+      $("#reveal").remove();
+      $("#fb").insertAdjacentHTML("beforebegin", `<div class="explain"><b>參考答案</b> ${esc(x.ansText || (x.a >= 0 ? x.opts?.[x.a] : "") || "（見詳解）")}${x.mineText ? `<div class="small">你當時寫：<span class="badt">${esc(x.mineText)}</span></div>` : ""}</div>`);
+      feedback(null);
+      $("#fb").querySelector(".self").onclick = e => { const b = e.target.closest("button"); if (b) next(b.dataset.ok === "1"); };
+    };
+  };
+  show();
 }
 
 /* ================= 片語專區 ================= */
@@ -1071,7 +1267,8 @@ function AddWord(el, kind = "W") {
     if (!zh) return toast("請輸入中文意思");
     S.custom.push({ w: t, pos: isPh ? "phr." : $("#pos").value.trim(), zh, ex: $("#ex").value.trim(), exZh: $("#exZh").value.trim(), tag: isPh ? "PH" : "MINE", sub: 0, src: "manual" });
     reviewNow(t, "", false);
-    save(); toast(`已加入「${t}」`); AddWord(el, kind);
+    save(); queueExamples([t]);
+    toast(`已加入「${t}」`); AddWord(el, kind);
   };
 }
 
@@ -1084,4 +1281,7 @@ function toast(msg) {
 window.rerender = render;
 render();
 if (gh().token) syncNow();
+// 自己新增 / 上傳產生的字，缺例句或中譯的排隊補上
+queueExamples(S.custom.map(w => w.w));
+setTimeout(runJobs, 2000);
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("./sw.js").catch(() => {});

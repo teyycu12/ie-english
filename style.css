@@ -194,3 +194,9 @@ code { background: var(--bg); padding: 1px 5px; border-radius: 5px; font-size: 1
 .dot.easy { background: var(--pri); }
 .optzh { display: block; width: 100%; font-size: 13px; color: var(--muted); margin-top: 2px; }
 .opts button { flex-wrap: wrap; }
+
+/* 錯題複習 / AI 排隊 */
+.explain.detail { white-space: pre-wrap; line-height: 1.7; }
+.explain.detail b { display: block; margin-bottom: 4px; }
+.rates.self { grid-template-columns: 1fr 1fr; margin-top: 12px; }
+.cta:disabled { background: var(--line); color: var(--muted); box-shadow: none; }
