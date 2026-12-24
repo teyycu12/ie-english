@@ -102,6 +102,116 @@ export const READINGS = [
       { q: "The passage would most likely appear in ___.", opts: ["a travel guide", "an introductory research methods textbook", "a cooking magazine", "a company's annual report"], a: 1, ex: "內容在講相關與因果、實驗設計 → 研究方法教科書。" },
     ],
   },
+  {
+    id: "chipwater",
+    title: "Water: The Hidden Input of Chip Making",
+    topic: "科技與永續",
+    paras: [
+      "Semiconductors are often described as the oil of the digital age, but the industry depends heavily on a far more ordinary resource: water. A single large fabrication plant can consume tens of thousands of tons of ultrapure water every day to rinse silicon wafers between hundreds of processing steps. Because even microscopic impurities can ruin a chip, the water must be filtered far beyond drinking-water standards.",
+      "This dependence became painfully clear in 2021, when Taiwan experienced its worst drought in more than half a century. Reservoirs fell to record lows, and chip makers had to truck in water and accelerate recycling projects to keep production running. The episode prompted governments and firms to recognize that water security is now a matter of economic security.",
+      "In response, leading manufacturers have invested in systems that recycle more than 80 percent of the water they use, and some are building plants that treat municipal wastewater for industrial use. Critics argue, however, that such measures merely shift the burden: as new plants are built, total demand continues to rise, and farmers in nearby regions may still lose access during dry seasons. Whether technological fixes can keep pace with expansion remains an open question.",
+    ],
+    hard: [
+      { s: "Critics argue, however, that such measures merely shift the burden: as new plants are built, total demand continues to rise, and farmers in nearby regions may still lose access during dry seasons.",
+        parse: "主要子句 Critics argue that … ｜ 冒號後補充說明「為什麼只是轉移負擔」：as 子句（隨著新廠興建）＋ 兩個並列子句 total demand continues… and farmers may still…" },
+    ],
+    vocab: ["impurities", "drought", "reservoirs", "recycling", "municipal", "burden"],
+    qs: [
+      { q: "What is the main idea of the passage?", opts: ["Chip makers have solved their water problems through recycling.", "Water is a critical and increasingly contested resource for the chip industry.", "Taiwan should stop building new semiconductor plants.", "Ultrapure water is cheaper than drinking water."], a: 1, ex: "第一段指出依賴水、第二段乾旱事件、第三段因應與爭議 → 水是關鍵且有爭議的資源。" },
+      { q: "Why must water used in chip making be filtered beyond drinking-water standards?", opts: ["Because it is reused for farming.", "Because tiny impurities can damage chips.", "Because the government requires it.", "Because it is cheaper to filter more."], a: 1, ex: "第一段：even microscopic impurities can ruin a chip。" },
+      { q: "The word \"prompted\" in paragraph 2 is closest in meaning to ___.", opts: ["delayed", "caused", "prevented", "ignored"], a: 1, ex: "The episode prompted governments… to recognize → 促使、引起。" },
+      { q: "Which of the following is NOT mentioned as a response by manufacturers?", opts: ["Recycling most of the water they use", "Treating municipal wastewater", "Trucking in water during the drought", "Moving all production overseas"], a: 3, ex: "文中提到回收、處理都市廢水、用卡車運水，沒有提到全部移到海外。" },
+      { q: "What can be inferred about the critics' view?", opts: ["They believe recycling is useless.", "They worry that growth in demand may outpace efficiency gains.", "They support building more reservoirs.", "They think farmers use too much water."], a: 1, ex: "total demand continues to rise、Whether technological fixes can keep pace → 擔心需求成長追過改善。" },
+    ],
+  },
+  {
+    id: "gig",
+    title: "The Gig Economy: Freedom or Insecurity?",
+    topic: "社會與工作",
+    paras: [
+      "Digital platforms have made it easier than ever to work without a traditional employer. Delivery riders, ride-hailing drivers, and freelance designers can log in whenever they choose and accept tasks through an app. Supporters of this \"gig economy\" emphasize the flexibility it offers, particularly to students, parents, and people seeking extra income.",
+      "Yet flexibility comes at a price. Because gig workers are usually classified as independent contractors rather than employees, they are often excluded from minimum wage protection, health insurance, and paid leave. Their income can fluctuate sharply from week to week, and algorithms that assign tasks and set prices are rarely transparent. Workers may not know why their earnings suddenly fall or why their accounts are suspended.",
+      "Several governments have begun to respond. Some courts have ruled that platform workers should be treated as employees, while other countries have created a third category that offers partial protection without eliminating flexibility. Platforms warn that stricter rules will raise prices and reduce the number of available jobs. The debate ultimately reflects a broader question: how should labor laws designed for factories and offices adapt to work organized by software?",
+    ],
+    hard: [
+      { s: "Because gig workers are usually classified as independent contractors rather than employees, they are often excluded from minimum wage protection, health insurance, and paid leave.",
+        parse: "Because 原因子句（被動 are classified as A rather than B）｜ 主要子句 they are excluded from 三個並列名詞" },
+    ],
+    vocab: ["flexibility", "classified", "contractors", "fluctuate", "transparent", "suspended"],
+    qs: [
+      { q: "The passage is mainly concerned with ___.", opts: ["how to become a delivery rider", "the benefits and risks of gig work and how laws may adapt", "why algorithms are always unfair", "the history of labor unions"], a: 1, ex: "第一段優點、第二段風險、第三段法規因應 → 好處、風險與法律調整。" },
+      { q: "According to the passage, why are gig workers often excluded from minimum wage protection?", opts: ["They work fewer hours.", "They are classified as independent contractors.", "They earn more than employees.", "They refuse insurance."], a: 1, ex: "第二段第一句。" },
+      { q: "The word \"fluctuate\" in paragraph 2 is closest in meaning to ___.", opts: ["increase steadily", "change irregularly", "remain fixed", "disappear"], a: 1, ex: "from week to week 大幅變動 → 不規則變化。" },
+      { q: "Which is NOT mentioned as a government response?", opts: ["Courts ruling that platform workers are employees", "Creating a third category of workers", "Banning ride-hailing apps", "Offering partial protection"], a: 2, ex: "文中沒有提到禁止叫車 App。" },
+      { q: "What do platforms claim will happen under stricter rules?", opts: ["Workers will earn more.", "Prices will rise and jobs will decrease.", "Algorithms will become transparent.", "More students will join."], a: 1, ex: "第三段：stricter rules will raise prices and reduce the number of available jobs。" },
+    ],
+  },
+  {
+    id: "twin",
+    title: "Digital Twins in Manufacturing",
+    topic: "科技與 AI",
+    paras: [
+      "A digital twin is a virtual model of a physical system that is continuously updated with data from sensors. In a factory, a digital twin can mirror the status of machines, inventory, and workers in real time. Engineers can then test changes in the virtual model, such as a new production schedule or layout, before applying them to the real plant.",
+      "The appeal is obvious. Experiments on a real production line are costly and risky, whereas simulations can be repeated at almost no cost. Companies report that digital twins help them predict machine failures, reduce downtime, and shorten the time needed to introduce new products. In complex systems where many variables interact, the ability to explore \"what if\" scenarios is especially valuable.",
+      "Nevertheless, building a reliable twin is far from simple. The model is only as good as the data that feed it, and many older factories lack sensors or use incompatible software. Maintaining the twin also requires staff who understand both the physical process and data science, a combination that remains scarce. For small and medium-sized firms, the initial investment may outweigh the expected benefits.",
+    ],
+    hard: [
+      { s: "The model is only as good as the data that feed it, and many older factories lack sensors or use incompatible software.",
+        parse: "only as good as … 「只和…一樣好」= 品質取決於資料 ｜ that feed it 修飾 data ｜ and 連接第二個子句" },
+    ],
+    vocab: ["virtual", "mirror", "downtime", "scenarios", "incompatible", "outweigh"],
+    qs: [
+      { q: "What is the best title for the passage?", opts: ["Why Factories Should Avoid Simulation", "Digital Twins: Promise and Practical Limits", "How to Install Sensors", "The End of Physical Factories"], a: 1, ex: "第二段好處、第三段限制 → 前景與實際限制。" },
+      { q: "According to the passage, what is one advantage of testing changes in a digital twin?", opts: ["It removes the need for engineers.", "It avoids the cost and risk of real experiments.", "It guarantees zero defects.", "It replaces all sensors."], a: 1, ex: "第二段：experiments on a real line are costly and risky, whereas simulations can be repeated at almost no cost。" },
+      { q: "The phrase \"only as good as the data that feed it\" suggests that ___.", opts: ["data quality limits the model's usefulness", "the model improves itself without data", "data are not important", "more software solves every problem"], a: 0, ex: "模型品質受資料品質限制。" },
+      { q: "Which of the following is NOT mentioned as a challenge?", opts: ["Lack of sensors in older factories", "Incompatible software", "Shortage of skilled staff", "Opposition from labor unions"], a: 3, ex: "文中沒有提到工會反對。" },
+      { q: "It can be inferred that small and medium-sized firms ___.", opts: ["benefit most from digital twins", "may find digital twins too expensive at first", "do not use any data", "already have the necessary staff"], a: 1, ex: "最後一句：initial investment may outweigh the expected benefits。" },
+    ],
+  },
+  {
+    id: "fatigue",
+    title: "Decision Fatigue",
+    topic: "心理與行為",
+    paras: [
+      "Every day, people make thousands of decisions, from what to eat to how to respond to an email. Some psychologists argue that the ability to make good decisions is a limited resource that becomes depleted with use. After a long series of choices, people tend to take shortcuts: they either choose the default option or avoid deciding altogether. This phenomenon is known as decision fatigue.",
+      "A frequently cited study of parole judges found that prisoners were more likely to receive a favorable decision early in the morning or right after a meal break than late in a session. The researchers suggested that as judges grew mentally tired, they defaulted to the safer choice of denying parole. Similar patterns have been reported among doctors, who prescribe more unnecessary antibiotics as their shifts progress.",
+      "The concept has practical implications for organizations. Managers can schedule important decisions earlier in the day, reduce the number of trivial choices employees face, and design systems with sensible defaults. However, some researchers caution that the evidence is mixed and that people's beliefs about their own willpower may influence how tired they feel. Decision fatigue may therefore be real, but its strength likely depends on context.",
+    ],
+    hard: [
+      { s: "The researchers suggested that as judges grew mentally tired, they defaulted to the safer choice of denying parole.",
+        parse: "suggested that + 名詞子句 ｜ 子句中 as 引導時間/比例子句（隨著法官變累）｜ default to + N：預設採取…" },
+    ],
+    vocab: ["depleted", "shortcuts", "favorable", "prescribe", "trivial", "caution"],
+    qs: [
+      { q: "What is decision fatigue?", opts: ["A medical condition caused by lack of sleep", "A decline in decision quality after making many choices", "The habit of making decisions quickly", "A method for training judges"], a: 1, ex: "第一段定義。" },
+      { q: "In the study of parole judges, when were prisoners most likely to receive a favorable decision?", opts: ["Late in a session", "Early in the morning or after a break", "On weekends", "When judges were angry"], a: 1, ex: "第二段第一句。" },
+      { q: "The word \"trivial\" in paragraph 3 is closest in meaning to ___.", opts: ["unimportant", "difficult", "expensive", "urgent"], a: 0, ex: "trivial choices = 瑣碎、不重要的選擇。" },
+      { q: "Which is NOT suggested as a way for organizations to respond?", opts: ["Scheduling important decisions earlier", "Reducing trivial choices", "Designing sensible defaults", "Increasing working hours"], a: 3, ex: "增加工時不在建議中。" },
+      { q: "What is the author's attitude toward the concept of decision fatigue?", opts: ["Completely skeptical", "Cautiously accepting: it may be real but depends on context", "Strongly enthusiastic without reservations", "Indifferent"], a: 1, ex: "最後一句：may be real, but its strength likely depends on context → 審慎接受。" },
+    ],
+  },
+  {
+    id: "cbam",
+    title: "Carbon Border Taxes and Global Trade",
+    topic: "永續與經濟",
+    paras: [
+      "When one country imposes strict climate rules, its manufacturers may face higher costs than competitors in countries with weaker regulations. This can lead to \"carbon leakage\": production simply moves to places where polluting is cheaper, and global emissions do not fall. To address this problem, the European Union has introduced a carbon border adjustment mechanism that charges importers for the carbon emitted in producing certain goods, such as steel, cement, and aluminum.",
+      "Supporters argue that the mechanism creates a level playing field and encourages exporting countries to adopt cleaner technologies. Exporters that can prove low emissions will pay less, giving them a competitive advantage. For export-oriented economies, including Taiwan, the policy has accelerated efforts to measure carbon footprints across supply chains.",
+      "Critics, however, view the tax as a form of disguised protectionism. Developing countries complain that they are being asked to pay for a problem largely created by industrialized nations, and that the costs of measuring and reporting emissions fall heavily on small suppliers. There are also concerns that similar measures by other economies could fragment global trade into competing carbon rules. How to balance climate goals with fair trade is likely to remain a central issue in international negotiations.",
+    ],
+    hard: [
+      { s: "Developing countries complain that they are being asked to pay for a problem largely created by industrialized nations.",
+        parse: "complain that + 子句 ｜ are being asked（現在進行被動）｜ largely created by … 過去分詞片語修飾 a problem" },
+    ],
+    vocab: ["leakage", "importers", "competitive", "accelerated", "protectionism", "fragment"],
+    qs: [
+      { q: "What problem is the carbon border adjustment mechanism designed to address?", opts: ["Rising oil prices", "Production moving to countries with weaker climate rules", "A shortage of steel", "Low wages in Europe"], a: 1, ex: "第一段：carbon leakage。" },
+      { q: "According to supporters, how can exporters benefit from the mechanism?", opts: ["By avoiding all taxes", "By proving low emissions and paying less", "By moving to Europe", "By reducing wages"], a: 1, ex: "第二段：Exporters that can prove low emissions will pay less。" },
+      { q: "The phrase \"disguised protectionism\" in paragraph 3 means ___.", opts: ["open support for free trade", "trade barriers hidden behind another purpose", "a tax on luxury goods", "environmental education"], a: 1, ex: "以環保為名、實際保護本國產業。" },
+      { q: "Which of the following is NOT a criticism mentioned in the passage?", opts: ["It burdens small suppliers.", "Developing countries pay for a problem they did not mainly create.", "It may fragment global trade.", "It will completely stop climate change."], a: 3, ex: "「會完全阻止氣候變遷」不是批評，也沒被提到。" },
+      { q: "The passage would most likely appear in ___.", opts: ["a cooking magazine", "an economics or policy journal", "a travel guide", "a children's storybook"], a: 1, ex: "討論貿易與氣候政策 → 經濟或政策刊物。" },
+    ],
+  },
 ];
 
 export const WRITING = {

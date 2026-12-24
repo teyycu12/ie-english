@@ -5,13 +5,14 @@ import { TOEFL, TOEFL_THEMES } from "./data/toefl.js";
 import { PHRASES, PHRASE_GROUPS } from "./data/phrases.js";
 import { GRAMMAR } from "./data/grammar.js";
 import { READINGS, WRITING } from "./data/articles.js";
+import { PATTERNS, IDEAS } from "./data/writing.js";
 
 /* ================= 儲存 ================= */
 const KEY = "iee:v1";
 const DAY = 86400000;
 const NEW_PER_DAY = 40;
 const defaults = () => ({
-  cards: {}, custom: [], customQs: [], mistakes: [], past: [], flags: {}, del: { past: {}, mist: {} }, qcards: {}, jobs: [],
+  cards: {}, custom: [], customQs: [], mistakes: [], past: [], flags: {}, del: { past: {}, mist: {} }, qcards: {}, jobs: [], readings: [], writes: [],
   streak: { last: "", n: 0 }, log: {},
   settings: { geminiKey: "", model: "gemini-3.8-flash", newPerDay: NEW_PER_DAY },
 });
@@ -25,7 +26,7 @@ if (S.settings.model === "gemini-2.5-flash") S.settings.model = "gemini-3.8-flas
 if (!S.settings.v2) { if (S.settings.newPerDay === 20) S.settings.newPerDay = NEW_PER_DAY; S.settings.v2 = 1; }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} schedulePush(); }
 S.del ||= { past: {}, mist: {} };
-S.qcards ||= {}; S.jobs ||= [];
+S.qcards ||= {}; S.jobs ||= []; S.readings ||= []; S.writes ||= [];
 if (navigator.storage?.persist) navigator.storage.persist();
 
 const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD
@@ -171,7 +172,7 @@ async function ghFetch(path, opt = {}) {
   return j;
 }
 // 只同步學習資料，不同步 Key 等設定
-const payload = st => ({ v: 1, cards: st.cards, custom: st.custom, customQs: st.customQs, mistakes: st.mistakes, past: st.past, flags: st.flags, del: st.del, log: st.log, streak: st.streak, exCache: st.exCache || {}, qcards: st.qcards || {} });
+const payload = st => ({ v: 1, cards: st.cards, custom: st.custom, customQs: st.customQs, mistakes: st.mistakes, past: st.past, flags: st.flags, del: st.del, log: st.log, streak: st.streak, exCache: st.exCache || {}, qcards: st.qcards || {}, readings: st.readings || [], writes: st.writes || [], done: st.done || {} });
 function merge(a, b) {
   const out = { ...a };
   out.cards = { ...b.cards };
@@ -186,6 +187,9 @@ function merge(a, b) {
   for (const m of [...(b.mistakes || []), ...(a.mistakes || [])]) { const o = mm.get(m.q); if (!o || m.t > o.t) mm.set(m.q, m); }
   out.mistakes = [...mm.values()].filter(m => !(del.mist[m.q] >= m.t)).sort((x, y) => y.t - x.t).slice(0, 300);
   out.flags = { ...b.flags, ...a.flags };
+  out.readings = uni(a.readings, b.readings, r => r.id).sort((x, y) => y.t - x.t);
+  out.writes = uni(a.writes, b.writes, w => w.id).map(w => w.fb ? w : ([...(b.writes || []), ...(a.writes || [])].find(o => o.id === w.id && o.fb) || w)).sort((x, y) => y.t - x.t).slice(0, 200);
+  out.done = { ...b.done, ...a.done };
   out.qcards = { ...b.qcards };
   for (const [k, c] of Object.entries(a.qcards || {})) { const o = out.qcards[k]; if (!o || (c.u || 0) >= (o.u || 0)) out.qcards[k] = c; }
   const det = new Map([...(b.past || []), ...(a.past || [])].filter(p => p.detail).map(p => [p.id, p.detail]));
@@ -264,7 +268,7 @@ function qrate(id, ok) {
 const qNextLabel = id => { const c = S.qcards[id]; if (!c) return "新"; const d = Math.round((c.due - Date.now()) / DAY); return d <= 0 ? "今天" : d >= 30 ? `${Math.round(d / 30)} 個月後` : `${d} 天後`; };
 
 /* ================= AI 工作排隊：忙碌或失敗時，稍後自動重試 ================= */
-const JOB_NAME = { explain: "錯題詳解", example: "補例句", deep: "錯題單字卡" };
+const JOB_NAME = { explain: "錯題詳解", example: "補例句", deep: "錯題單字卡", grade: "寫作批改" };
 let jobRunning = false;
 function enqueue(type, data, key) {
   key ||= type + ":" + JSON.stringify(data).slice(0, 300);
@@ -284,7 +288,7 @@ async function runJobs() {
         const msg = await JOBS[j.type](j.data);
         S.jobs = S.jobs.filter(x => x.id !== j.id); save();
         if (msg) toast(msg);
-        if (["home", "past", ""].includes(location.hash.replace(/^#\/?/, "").split(/[\/-]/)[0])) render();
+        if (["home", "past", "read", ""].includes(location.hash.replace(/^#\/?/, "").split(/[\/-]/)[0])) render();
       } catch (e) {
         j.tries++; j.err = e.message;
         j.next = Date.now() + Math.min(60, 2 ** j.tries) * 60000;   // 2、4、8…分鐘，最多每小時一次
@@ -306,7 +310,7 @@ function updJobBadge() {
   b.querySelector("#jobretry").onclick = () => { S.jobs.forEach(j => { j.next = 0; delete j.dead; if (j.tries >= 10) j.tries = 0; }); save(); runJobs(); };
   b.querySelector("#jobclear").onclick = () => { S.jobs = S.jobs.filter(j => !j.dead); save(); updJobBadge(); };
 }
-const jobDesc = j => j.type === "explain" ? `${j.data.ids.length} 題` : j.type === "example" ? j.data.words.slice(0, 4).join("、") + (j.data.words.length > 4 ? "…" : "") : j.type === "deep" ? `${j.data.src} · ${j.data.slim.length} 題錯題` : "";
+const jobDesc = j => j.type === "grade" ? (S.writes.find(w => w.id === j.data.wid)?.prompt || "").slice(0, 30) : j.type === "explain" ? `${j.data.ids.length} 題` : j.type === "example" ? j.data.words.slice(0, 4).join("、") + (j.data.words.length > 4 ? "…" : "") : j.type === "deep" ? `${j.data.src} · ${j.data.slim.length} 題錯題` : "";
 setInterval(runJobs, 60000);
 addEventListener("online", runJobs);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") runJobs(); });
@@ -338,6 +342,12 @@ const JOBS = {
     for (const x of r.items || []) if (x.w && x.ex && x.exZh) { S.exCache[x.w] = { ex: x.ex, exZh: x.exZh }; n++; }
     if (!n) throw new Error("AI 沒有回傳例句");
     save(); return words.length > 1 ? `已補上 ${n} 個單字的例句` : "";
+  },
+  async grade({ wid }) {
+    const w = S.writes.find(x => x.id === wid); if (!w || w.fb) return "";
+    const r = await gemini([{ text: `${PROMPT_GRADE}\n\n題目：${w.prompt}${w.ref_ans ? `\n參考答案：${w.ref_ans}` : ""}\n\n學生作答：\n${w.text}` }]);
+    w.fb = r; delete w.queued; w.u = Date.now(); save();
+    return "寫作批改完成，到文章練習的寫作紀錄查看";
   },
   async deep({ src, slim }) {
     const res = await gemini([{ text: PROMPT_DEEP + "\n\n錯題：\n" + JSON.stringify(slim) }]);
@@ -789,37 +799,194 @@ function Quiz(el, t, back, kind = "文法", onAnswer) {
   next();
 }
 
-/* ================= 文章 ================= */
+/* ================= 文章練習 ================= */
+// 閱讀（自編仿歷屆 + 你上傳的歷屆閱讀）、常用句型練習、想法發想 + AI 批改、萬用架構
 function Read(el, tab = "reading", id) {
-  const tabs = [["reading", "閱讀"], ["structure", "萬用架構"], ["pattern", "常用句型"], ["idea", "想法發想"]];
+  const tabs = [["reading", "閱讀"], ["pattern", "常用句型"], ["idea", "想法發想"], ["structure", "萬用架構"]];
   const head = `<h2 class="title">文章練習</h2><div class="seg">${tabs.map(([k, n]) => `<a href="#read-${k}" class="${k === tab ? "on" : ""}">${n}</a>`).join("")}</div>`;
-  if (tab === "reading" && id) {
-    const r = READINGS.find(x => x.id === id);
-    el.innerHTML = `<div class="topbar"><a href="#read" class="back">‹</a><b>${esc(r.topic)}</b><span></span></div>
-      <article class="passage"><h3>${esc(r.title)}</h3>${r.paras.map(p => `<p>${hl(p, r.vocab)}</p>`).join("")}</article>
-      <div class="card-box"><h3>長句拆解</h3>${r.hard.map(h => `<p class="ex">${esc(h.s)}</p><p class="muted small">${esc(h.parse)}</p>`).join("")}</div>
-      <div class="card-box"><h3>重點單字 <small>點一下加入單字卡</small></h3><div class="chips">${r.vocab.map(v => `<button class="chip" data-v="${esc(v)}">${esc(v)} ＋</button>`).join("")}</div></div>
-      <button class="cta" id="rq">做 ${r.qs.length} 題閱讀測驗</button>`;
-    el.querySelector(".chips").onclick = e => {
-      const b = e.target.closest(".chip"); if (!b) return;
-      const v = b.dataset.v;
-      if (!allWords().some(w => w.w === v)) { S.custom.push({ w: v, pos: "", zh: "（待補：在匯入頁用 AI 補完）", ex: r.paras.find(p => p.includes(v.slice(0, 5))) || "", exZh: "", tag: "MINE" }); save(); }
-      b.classList.add("on"); b.textContent = v + " ✓"; toast("已加入單字卡");
-    };
-    $("#rq").onclick = () => Quiz(el, { qs: r.qs }, `#read-reading-${r.id}`, "閱讀");
-    return;
-  }
+  if (tab === "reading" && id) return ReadPassage(el, id);
+  if (tab === "pattern" && id) return PatternPractice(el, id);
+  if (tab === "idea" && id) return IdeaPage(el, id);
   let body = "";
-  if (tab === "reading") body = `<ul class="tlist">${READINGS.map(r => `<li><a href="#read-reading-${r.id}"><b>${esc(r.title)}</b><small>${esc(r.topic)} · ${r.qs.length} 題</small><span>›</span></a></li>`).join("")}</ul>
-    <p class="muted small center">更多文章：之後可用 AI 依台清交、台科考古題主題自動產生</p>`;
+  if (tab === "reading") {
+    const mine = S.readings;
+    body = `${mine.length ? `<h3 class="sec">📚 我的歷屆閱讀 <small>${mine.length} 篇 · 從你上傳的考卷抽出</small></h3>
+      <ul class="tlist">${mine.map(r => `<li><a href="#read-reading-u_${esc(r.id)}"><b>${esc(r.title || "閱讀測驗")}</b><small>${esc(r.src)} · ${r.qs.length} 題</small><span>›</span></a></li>`).join("")}</ul>` : ""}
+      <h3 class="sec">📝 仿歷屆主題閱讀 <small>依近年常見主題自編，非原題</small></h3>
+      <ul class="tlist">${READINGS.map(r => `<li><a href="#read-reading-${r.id}"><b>${esc(r.title)}</b><small>${esc(r.topic)} · ${r.qs.length} 題${S.done?.[r.id] ? " · ✓ 做過" : ""}</small><span>›</span></a></li>`).join("")}</ul>
+      ${mine.length ? "" : `<div class="card-box"><b>想練真的歷屆閱讀？</b><p class="muted small">到「歷屆 → 上傳分析」上傳考卷，第 1 步讀完後勾選「加入文章練習」，那份考卷的閱讀文章和題目就會出現在這裡。</p><a class="ghost block" href="#import">去上傳考卷</a></div>`}`;
+  }
+  if (tab === "pattern") body = `<p class="muted small">臺清交、台科的翻譯和作文常用這些句型，文法題也常考它們的結構。點進去有用法說明、例句，以及選擇、重組、中翻英三種練習。</p>
+    <ul class="tlist">${PATTERNS.map(x => { const n = S.writes.filter(w => w.ref === x.id).length; return `<li><a href="#read-pattern-${x.id}"><b>${esc(x.p)}</b><small>${esc(x.zh)}${n ? ` · 寫過 ${n} 次` : ""}</small><span>›</span></a></li>`; }).join("")}</ul>`;
+  if (tab === "idea") body = `<p class="muted small">依近年研究所英文作文、翻譯、閱讀的常見主題整理（題目為自編仿題）。點進去看正反論點、例子、可用單字，寫一段交給 AI 批改。</p>
+    <ul class="tlist">${IDEAS.map(i => { const n = S.writes.filter(w => w.ref === i.id).length; return `<li><a href="#read-idea-${i.id}"><b>${esc(i.topic)}</b><small>${esc(i.theme)} · ${esc(i.zh)}${n ? ` · 寫過 ${n} 次` : ""}</small><span>›</span></a></li>`; }).join("")}</ul>`;
   if (tab === "structure") body = WRITING.structures.map(s => `<div class="card-box"><h3>${esc(s.name)}</h3>${s.parts.map(([a, b, c]) => `
       <div class="part"><div class="ptitle">${esc(a)} <small>${esc(b)}</small></div><div class="tpl">${esc(c)}</div></div>`).join("")}</div>`).join("");
-  if (tab === "pattern") body = `<ul class="plist">${WRITING.patterns.map(([e, z]) => `<li><b>${esc(e)}</b><span>${esc(z)}</span></li>`).join("")}</ul>`;
-  if (tab === "idea") body = WRITING.ideas.map(i => `<div class="card-box"><h3>${esc(i.topic)}</h3>
-      <div class="procon"><div><div class="eyebrow good">支持</div><ul>${i.pro.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>
-      <div><div class="eyebrow badc">反對</div><ul>${i.con.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div></div>
-      <p class="muted small">${esc(i.ex)}</p></div>`).join("");
   el.innerHTML = head + body;
+}
+
+function ReadPassage(el, id) {
+  const user = id.startsWith("u_");
+  const r = user ? S.readings.find(x => x.id === id.slice(2)) : READINGS.find(x => x.id === id);
+  if (!r) { location.hash = "#read"; return; }
+  const paras = user ? String(r.text || "").split(/\n\s*\n|\n/).filter(x => x.trim()) : r.paras;
+  const vocab = r.vocab || [];
+  el.innerHTML = `<div class="topbar"><a href="#read" class="back">‹</a><b>${esc(user ? r.src : r.topic)}</b><span></span></div>
+    ${user ? "" : `<p class="muted small center">依近年考題常見主題自編，非原題</p>`}
+    <article class="passage"><h3>${esc(r.title || "Reading")}</h3>${paras.map(p => `<p>${vocab.length ? hl(p, vocab) : esc(p)}</p>`).join("")}</article>
+    ${r.hard?.length ? `<div class="card-box"><h3>長句拆解</h3>${r.hard.map(h => `<p class="ex">${esc(h.s)}</p><p class="muted small">${esc(h.parse)}</p>`).join("")}</div>` : ""}
+    ${vocab.length ? `<div class="card-box"><h3>重點單字 <small>點一下加入單字卡</small></h3><div class="chips" id="rv">${vocab.map(v => `<button class="chip" data-v="${esc(v)}">${esc(v)} ＋</button>`).join("")}</div></div>` : ""}
+    <p class="muted small">在文章中看到不會的字，也可以到「單字 → 手動新增」加進單字卡。</p>
+    <button class="cta" id="rq">做 ${r.qs.length} 題閱讀測驗</button>
+    ${user ? `<button class="ghost block" id="rdel">刪除這篇</button>` : ""}`;
+  if ($("#rv")) $("#rv").onclick = e => {
+    const b = e.target.closest(".chip"); if (!b) return;
+    const v = b.dataset.v, hit = findWord(v);
+    if (hit) { reviewNow(hit.w, "", false); toast(`「${hit.w}」字庫已有，已排入複習`); }
+    else { S.custom.push({ w: v, pos: "", zh: "（AI 補中文中）", ex: paras.find(p => p.toLowerCase().includes(v.slice(0, 5).toLowerCase())) || "", exZh: "", tag: "MINE", sub: 0, src: "reading" }); reviewNow(v, "", false); queueExamples([v]); toast("已加入單字卡"); }
+    save(); b.classList.add("on"); b.textContent = v + " ✓";
+  };
+  $("#rq").onclick = () => { S.done ||= {}; S.done[r.id] = 1; save(); Quiz(el, { qs: r.qs }, `#read-reading-${id}`, "閱讀"); };
+  if ($("#rdel")) $("#rdel").onclick = () => { S.readings = S.readings.filter(x => x.id !== r.id); save(); location.hash = "#read"; };
+}
+
+/* ---- 常用句型：用法 → 選擇 → 重組 → 中翻英（AI 批改） ---- */
+function PatternPractice(el, id) {
+  const x = PATTERNS.find(p => p.id === id); if (!x) { location.hash = "#read-pattern"; return; }
+  let k = 0;
+  const top = `<div class="topbar"><a href="#read-pattern" class="back">‹</a><b>常用句型</b><span></span></div>
+    <div class="tipcard"><div class="eyebrow">句型</div><h3 class="pat">${esc(x.p)}</h3><div class="zh">${esc(x.zh)}</div>
+      <p class="small">${esc(x.use)}</p>${x.ex.map(([e, z]) => `<div class="ex">${esc(e)}</div><div class="muted small">${esc(z)}</div>`).join("")}</div>`;
+  const step = () => {
+    if (k >= x.drills.length) {
+      el.innerHTML = top + `<div class="done small-done"><div class="big">✍️</div><h3>這個句型練完了</h3><p class="muted">寫過的中翻英和 AI 批改都在下方紀錄。</p>
+        <div class="row"><button class="cta half" id="again">再練一次</button><a class="cta half alt" href="#read-pattern">下一個句型</a></div></div>` + writesHTML(x.id);
+      $("#again").onclick = () => { k = 0; step(); }; bindWrites(el); return;
+    }
+    const d = x.drills[k], label = ["選擇", "重組", "中翻英"][["mc", "order", "tr"].indexOf(d.t)];
+    el.innerHTML = top + `<div class="card-box"><div class="row between"><span class="pill">練習 ${k + 1}/${x.drills.length} · ${label}</span></div><div id="drill"></div><div id="fb"></div></div>` + writesHTML(x.id);
+    bindWrites(el);
+    const box = $("#drill"), fb = $("#fb"), nextBtn = `<button class="cta" id="nx">下一題</button>`;
+    const go = () => { $("#nx").onclick = () => { k++; step(); }; };
+    if (d.t === "mc") {
+      box.innerHTML = `<div class="cloze">${esc(d.q)}</div><div class="opts">${d.opts.map((o, i) => `<button data-i="${i}"><span class="lt">${"ABCD"[i]}</span>${esc(o)}</button>`).join("")}</div>`;
+      box.querySelector(".opts").onclick = e => {
+        const b = e.target.closest("button"); if (!b || box.querySelector(".locked")) return;
+        box.querySelector(".opts").classList.add("locked");
+        const ok = +b.dataset.i === d.a;
+        box.querySelectorAll(".opts button")[d.a].classList.add("ok"); if (!ok) b.classList.add("bad");
+        if (!ok) { addMistake({ kind: "句型", q: d.q, opts: d.opts, a: d.a, ex: d.ex }); qrate("m:" + d.q, false); }
+        save();
+        fb.innerHTML = `<div class="explain ${ok ? "good" : "badc"}"><b>${ok ? "答對" : "答錯"}</b> ${esc(d.ex)}${ok ? "" : "<div class='small muted'>已排進錯題複習</div>"}</div>${nextBtn}`; go();
+      };
+    }
+    if (d.t === "order") {
+      // 字卡去掉句首大寫與標點，避免洩漏第一個、最後一個字
+      const words = d.ans.split(/\s+/).map((w, i) => { w = w.replace(/[.,!?;:]+$/, ""); return i === 0 && !/^(I|[A-Z]{2,})$/.test(w) ? w[0].toLowerCase() + w.slice(1) : w; });
+      const pool = shuffle(words.map((w, i) => ({ w, i }))), picked = [];
+      const draw = () => {
+        box.innerHTML = `<p class="small muted">把字依正確順序點回來：${esc(d.zh)}</p>
+          <div class="built">${picked.map((p, j) => `<button class="chip on" data-j="${j}">${esc(p.w)}</button>`).join("") || `<span class="muted small">（點下面的字）</span>`}</div>
+          <div class="chips">${pool.filter(p => !picked.includes(p)).map(p => `<button class="chip" data-i="${p.i}">${esc(p.w)}</button>`).join("")}</div>
+          <div class="row"><button class="ghost" id="oclr">清除</button><button class="cta half" id="ochk" ${picked.length === words.length ? "" : "disabled"}>檢查</button></div>`;
+        box.querySelectorAll(".chips .chip").forEach(c => c.onclick = () => { picked.push(pool.find(p => p.i === +c.dataset.i)); draw(); });
+        box.querySelectorAll(".built .chip").forEach(c => c.onclick = () => { picked.splice(+c.dataset.j, 1); draw(); });
+        $("#oclr").onclick = () => { picked.length = 0; draw(); };
+        $("#ochk").onclick = () => {
+          const clean = t => norm(t).replace(/[.,!?;:]/g, ""), mineS = picked.map(p => p.w).join(" "), ok = clean(mineS) === clean(d.ans);
+          fb.innerHTML = `<div class="explain ${ok ? "good" : "badc"}"><b>${ok ? "正確" : "順序不對"}</b><div class="ex">${esc(d.ans)}</div><div class="muted small">${esc(d.zh)}</div></div>${nextBtn}`;
+          box.querySelectorAll("button").forEach(b => b.disabled = true); go();
+        };
+      };
+      draw();
+    }
+    if (d.t === "tr") {
+      box.innerHTML = `<p>請用這個句型翻譯：</p><div class="cloze">${esc(d.zh)}</div>
+        <textarea id="tra" rows="3" placeholder="在這裡寫英文…" autocapitalize="sentences"></textarea>
+        <div class="row"><button class="ghost" id="tref">看參考答案</button>${S.settings.geminiKey ? `<button class="cta half" id="tai">✨ AI 批改</button>` : ""}</div>
+        ${S.settings.geminiKey ? "" : `<p class="muted small">設定 Gemini Key 後可以請 AI 批改</p>`}`;
+      $("#tref").onclick = () => { fb.innerHTML = `<div class="explain"><b>參考答案</b><div class="ex">${esc(d.ans)}</div></div>${nextBtn}`; go(); };
+      if ($("#tai")) $("#tai").onclick = () => {
+        const text = $("#tra").value.trim(); if (!text) return toast("先寫寫看");
+        const w = addWrite({ kind: "pattern", ref: x.id, prompt: `用句型「${x.p}」翻譯：${d.zh}`, ref_ans: d.ans, text });
+        fb.innerHTML = `<div class="loading"><i></i>AI 批改中…</div>`;
+        gradeWrite(w).then(() => { fb.innerHTML = feedbackHTML(w) + nextBtn; go(); });
+      };
+    }
+  };
+  step();
+}
+
+/* ---- 想法發想：仿歷屆題目 → 論點 → 寫一段 → AI 批改 ---- */
+function IdeaPage(el, id) {
+  const i = IDEAS.find(x => x.id === id); if (!i) { location.hash = "#read-idea"; return; }
+  el.innerHTML = `<div class="topbar"><a href="#read-idea" class="back">‹</a><b>${esc(i.theme)}</b><span></span></div>
+    <div class="tipcard"><div class="eyebrow">仿歷屆作文 / 翻譯主題（自編）</div><h3 class="pat">${esc(i.topic)}</h3><div class="muted">${esc(i.zh)}</div></div>
+    <div class="card-box"><div class="procon"><div><div class="eyebrow good">支持 / 正面</div><ul>${i.pro.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>
+      <div><div class="eyebrow badc">反對 / 限制</div><ul>${i.con.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div></div>
+      <p class="small"><b>例子：</b>${esc(i.example)}</p></div>
+    <div class="card-box"><h3>可用單字 <small>點一下加入單字卡</small></h3><div class="chips" id="iv">${i.words.map(v => `<button class="chip" data-v="${esc(v)}">${esc(v)} ＋</button>`).join("")}</div>
+      <h3 style="margin-top:12px">開頭句範例</h3><div class="ex">${esc(i.open)}</div>
+      <p class="muted small">搭配「常用句型」和「萬用架構」：開頭用 It is widely acknowledged that…，論點用 Not only… but also…，因果用 …, which in turn…，結尾用 In conclusion… Therefore, it is advisable that…</p></div>
+    <div class="card-box"><h3>寫一段（建議 80–150 字）</h3>
+      <textarea id="iw" rows="7" placeholder="表明立場 → 兩個理由（各配一個例子） → 簡短結論"></textarea>
+      <div class="row"><span class="muted small" id="wc">0 字</span>${S.settings.geminiKey ? `<button class="cta half" id="iai">✨ AI 批改</button>` : `<span class="muted small">設定 Gemini Key 後可請 AI 批改</span>`}</div>
+      <div id="fb"></div></div>` + writesHTML(i.id);
+  bindWrites(el);
+  $("#iw").oninput = () => { $("#wc").textContent = ($("#iw").value.trim().match(/[A-Za-z']+/g) || []).length + " 字"; };
+  $("#iv").onclick = e => {
+    const b = e.target.closest(".chip"); if (!b) return;
+    const v = b.dataset.v, hit = findWord(v);
+    if (hit) { reviewNow(hit.w, "", false); toast(`「${hit.w}」字庫已有，已排入複習`); }
+    else { S.custom.push({ w: v, pos: "", zh: "（AI 補中文中）", ex: "", exZh: "", tag: "MINE", sub: 0, src: "idea" }); reviewNow(v, "", false); queueExamples([v]); toast("已加入單字卡"); }
+    save(); b.classList.add("on"); b.textContent = v + " ✓";
+  };
+  if ($("#iai")) $("#iai").onclick = () => {
+    const text = $("#iw").value.trim(); if ((text.match(/[A-Za-z']+/g) || []).length < 20) return toast("至少寫 20 個字再批改");
+    const w = addWrite({ kind: "idea", ref: i.id, prompt: i.topic, text });
+    $("#fb").innerHTML = `<div class="loading"><i></i>AI 批改中…</div>`;
+    gradeWrite(w).then(() => { $("#fb").innerHTML = feedbackHTML(w); });
+  };
+}
+
+/* ---- 寫作紀錄 + AI 批改（忙碌時排隊） ---- */
+function addWrite(o) { const w = { id: Date.now().toString(36), t: Date.now(), ...o }; S.writes.unshift(w); S.writes = S.writes.slice(0, 200); save(); return w; }
+const PROMPT_GRADE = `你是台灣研究所入學考試的英文寫作老師。請批改學生的英文（翻譯題或作文段落），用繁體中文回覆，精簡條列：
+1. 分數（滿分 10）與一句總評
+2. 文法錯誤：逐條列出「原句片段 → 修正」並說明原因
+3. 用字與句型：更學術、更自然的說法
+4. 內容與結構（作文才需要）：論點、例子、連貫性
+5. 修改後的完整範例
+只輸出 JSON：{"score":0,"summary":"","fixes":[{"from":"","to":"","why":""}],"better":[""],"structure":"","rewrite":""}`;
+async function gradeWrite(w) {
+  try {
+    const r = await gemini([{ text: `${PROMPT_GRADE}\n\n題目：${w.prompt}${w.ref_ans ? `\n參考答案：${w.ref_ans}` : ""}\n\n學生作答：\n${w.text}` }]);
+    w.fb = r; w.u = Date.now(); save();
+  } catch (e) {
+    enqueue("grade", { wid: w.id }, "grade:" + w.id);
+    w.queued = 1; save();
+  }
+}
+function feedbackHTML(w) {
+  const f = w.fb;
+  if (!f) return w.queued ? `<div class="explain"><b>⏳ AI 忙碌，批改已排隊</b><div class="small muted">完成後會出現在下方的寫作紀錄。</div>${w.ref_ans ? `<div class="ex">參考答案：${esc(w.ref_ans)}</div>` : ""}</div>` : "";
+  return `<div class="explain detail"><b>📝 AI 批改 · ${esc(f.score ?? "–")}/10</b>${esc(f.summary || "")}
+${(f.fixes || []).length ? "\n【文法】\n" + f.fixes.map(x => `• ${x.from} → ${x.to}${x.why ? `（${x.why}）` : ""}`).map(esc).join("\n") : ""}
+${(f.better || []).length ? "\n【更好的說法】\n" + f.better.map(x => "• " + x).map(esc).join("\n") : ""}
+${f.structure ? "\n【結構】\n" + esc(f.structure) : ""}
+${f.rewrite ? "\n【修改範例】\n" + esc(f.rewrite) : ""}${w.ref_ans ? "\n【參考答案】\n" + esc(w.ref_ans) : ""}</div>`;
+}
+function writesHTML(ref) {
+  const ws = S.writes.filter(w => w.ref === ref);
+  if (!ws.length) return "";
+  return `<div class="card-box"><h3>我的寫作紀錄 <small>${ws.length}</small></h3><ul class="plist">${ws.map(w => `<li>
+    <div class="muted small">${new Date(w.t).toLocaleDateString("zh-TW")} · ${esc(w.prompt.slice(0, 40))}</div>
+    <div class="ex">${esc(w.text)}</div>
+    ${w.fb ? `<details><summary class="small">看 AI 批改（${esc(w.fb.score ?? "–")}/10）</summary>${feedbackHTML(w)}</details>` : w.queued ? `<p class="muted small">⏳ 批改排隊中</p>` : ""}
+    <button class="icon small del" data-wid="${esc(w.id)}">刪除</button></li>`).join("")}</ul></div>`;
+}
+function bindWrites(root) {
+  root.querySelectorAll("[data-wid]").forEach(b => b.onclick = () => { S.writes = S.writes.filter(w => w.id !== b.dataset.wid); save(); render(); });
 }
 function hl(p, vocab) {
   let s = esc(p);
@@ -911,7 +1078,8 @@ const PROMPT_EXTRACT = `${EXAM_CTX}
 - unsure：學生有標記不確定、塗改、問號時為 true
 - ex：一兩句中文解析
 - point：考的知識點，例如「片語 take over」「假設語氣倒裝」「單字 mitigate」
-只輸出 JSON：{"total":總題數,"items":[{"no":"","type":"","q":"","opts":[],"mine":-1,"a":-1,"mineText":"","ansText":"","unsure":false,"ex":"","point":""}]}`;
+另外，若考卷有閱讀測驗，請在 passages 完整轉錄每篇閱讀文章原文（段落之間用 \n\n 分隔），title 若沒有就用文章主題，nos 列出屬於這篇的題號。
+只輸出 JSON：{"total":總題數,"items":[{"no":"","type":"","q":"","opts":[],"mine":-1,"a":-1,"mineText":"","ansText":"","unsure":false,"ex":"","point":""}],"passages":[{"title":"","text":"","nos":[""]}]}`;
 // 第 2 步：只針對勾選的錯題產生單字、片語、延伸題
 const PROMPT_DEEP = `${EXAM_CTX}
 以下是學生在歷屆考題中答錯或不確定的題目（JSON）。請：
@@ -933,7 +1101,8 @@ async function extractAll(files, text, key, note) {
   for (const f of files) parts.push(await fileToPart(f));
   const r = await gemini(parts);
   const items = (r.items || []).filter(x => x && x.q);
-  return { total: r.total || items.length, items };
+  const passages = (r.passages || []).filter(x => x && x.text && x.text.length > 200);
+  return { total: r.total || items.length, items, passages };
 }
 const isWrong = x => x.unsure || (Array.isArray(x.opts) && x.opts.length ? (x.a >= 0 && x.mine !== x.a) : (x.ansText && norm(x.mineText) !== norm(x.ansText)));
 
@@ -1029,6 +1198,9 @@ function showExtract(out, res, src) {
         <div class="small">你：<span class="${w ? "badt" : ""}">${esc(mine)}</span>　正解：<b class="c2">${esc(ans)}</b></div>
         ${x.point ? `<div class="muted small">${esc(x.point)}</div>` : ""}</div></label></li>`;
     }).join("")}</ul>
+    ${res.passages?.length ? `<div class="card-box"><h3>📚 閱讀文章 <small>${res.passages.length} 篇</small></h3>
+      <ul class="pick">${res.passages.map((x, i) => `<li><label><input type="checkbox" checked data-psg="${i}"><div><b>${esc(x.title || "閱讀測驗 " + (i + 1))}</b><div class="muted small">${esc(x.text.slice(0, 80))}…（${(x.nos || []).length} 題）</div></div></label></li>`).join("")}</ul>
+      <p class="muted small">勾選的文章會連同題目加入「文章練習 → 閱讀 → 我的歷屆閱讀」。</p></div>` : ""}
     <button class="cta" id="deep">第 2 步：把勾選的題目存進錯題專區並產生單字卡</button>`;
   out.scrollIntoView({ behavior: "smooth", block: "start" });
   const boxes = () => [...out.querySelectorAll("input[data-x]")];
@@ -1046,6 +1218,15 @@ function showExtract(out, res, src) {
       nw++;
     }
     S.past = [...add, ...S.past];
+    // 勾選的閱讀文章 → 文章練習（附這篇的題目）
+    let np = 0;
+    out.querySelectorAll("input[data-psg]:checked").forEach(c => {
+      const g = res.passages[+c.dataset.psg], nos = (g.nos || []).map(String);
+      const qs = items.filter(x => nos.includes(String(x.no)) && x.opts?.length === 4 && x.a >= 0 && x.a < 4).map(x => ({ q: x.q, opts: x.opts, a: x.a, ex: x.ex || "" }));
+      if (!qs.length || S.readings.some(r => r.text === g.text)) return;
+      S.readings.unshift({ id: Date.now().toString(36) + np, src, title: g.title || "", text: g.text, qs, t: Date.now() }); np++;
+    });
+    if (np) toast(`已加入 ${np} 篇閱讀到文章練習`);
     save();
     queueExplain(add.map(p => p.id));   // 每題錯題的 AI 詳解排隊產生
     out.innerHTML = `<div class="explain good"><b>錯題專區 +${nw} 題</b></div><div class="loading"><i></i>第 2 步：AI 針對 ${picked.length} 題錯題產生單字卡和延伸題…</div>`;

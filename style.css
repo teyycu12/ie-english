@@ -200,3 +200,10 @@ code { background: var(--bg); padding: 1px 5px; border-radius: 5px; font-size: 1
 .explain.detail b { display: block; margin-bottom: 4px; }
 .rates.self { grid-template-columns: 1fr 1fr; margin-top: 12px; }
 .cta:disabled { background: var(--line); color: var(--muted); box-shadow: none; }
+
+/* 文章練習 */
+h3.sec { margin: 16px 0 6px; } h3.sec small { display: block; margin-top: 2px; }
+.pat { font-family: Georgia, serif; font-size: 19px; margin: 6px 0 2px; }
+.built { min-height: 48px; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border: 2px dashed var(--line); border-radius: 12px; margin: 8px 0; }
+.small-done { padding-top: 10px; }
+details summary { cursor: pointer; }
